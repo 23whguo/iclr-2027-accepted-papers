@@ -239,7 +239,7 @@ function App() {
 
         <section className="about-strip" id="about">
           <div className="about-icon"><BookOpenText size={19} /></div>
-          <div><strong>An independent research index</strong><p>Paper metadata and decisions are linked to OpenReview. Task tags and broad research areas are preliminary and may need review.</p></div>
+          <div><strong>An independent research index</strong><p>Paper metadata and decisions link to OpenReview. Public records carry CC BY 4.0 attribution. Task tags and broad research areas are preliminary and may need review.</p></div>
           <a href="https://openreview.net/group?id=ICLR.cc/2027/Conference" target="_blank" rel="noreferrer">OpenReview source <ArrowUpRight size={14} /></a>
         </section>
       </main>
