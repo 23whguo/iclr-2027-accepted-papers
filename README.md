@@ -13,7 +13,7 @@ Build the static site with `npm run build`. GitHub Actions deploys `dist/` to Gi
 
 ## Data and attribution
 
-The paper records come from ICLR 2027 public decision and submission records on [OpenReview](https://openreview.net/group?id=ICLR.cc/2027/Conference). Paper metadata is provided under CC BY 4.0 by OpenReview. The site links each record to its OpenReview forum and PDF.
+The paper records come from ICLR 2027 public decision and submission records on [OpenReview](https://openreview.net/group?id=ICLR.cc/2027/Conference). The public snapshot marks each row CC BY 4.0. Attribute each paper and its authors through the linked OpenReview forum. The site links each record to its forum and PDF.
 
 Task labels use the Papers with Code task taxonomy. The index combines keyword-matched labels and preliminary semantic classifications. Classification labels are shown with their source where available. Some papers only have a broad research area because the current task list has no suitable category. These labels are an independent discovery aid and should be checked against the paper and official record.
 
