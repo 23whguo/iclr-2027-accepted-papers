@@ -20,6 +20,8 @@ import {
   X,
 } from "lucide-react";
 import "./style.css";
+import "./conference.css";
+import { ConferenceOverview } from "./ConferenceOverview";
 
 const PAGE_SIZE = 24;
 const AREAS = ["General", "Vision", "Language", "Video", "Audio", "Other"];
@@ -33,8 +35,16 @@ const AREA_COLORS = {
 };
 
 function App() {
+  const [route, setRoute] = useState(readRoute);
+  const isConference = route.path !== "/papers";
+  const [conference, setConference] = useState(null);
+  const [conferenceError, setConferenceError] = useState(false);
+  const [conferenceLoading, setConferenceLoading] = useState(true);
+  const [conferenceAttempt, setConferenceAttempt] = useState(0);
   const [papers, setPapers] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [paperError, setPaperError] = useState(false);
+  const [paperAttempt, setPaperAttempt] = useState(0);
   const [query, setQuery] = useState("");
   const [activeArea, setActiveArea] = useState("All areas");
   const [activeTask, setActiveTask] = useState("All tasks");
@@ -42,12 +52,47 @@ function App() {
   const [sort, setSort] = useState("recent");
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState(null);
-  const [saved, setSaved] = useState(() => new Set(JSON.parse(localStorage.getItem("iclr27-saved") || "[]")));
+  const [saved, setSaved] = useState(loadSaved);
   const [savedOnly, setSavedOnly] = useState(false);
   const [mobileFilters, setMobileFilters] = useState(false);
   const deferredQuery = useDeferredValue(query.trim().toLowerCase());
 
   useEffect(() => {
+    const update = () => { setRoute(readRoute()); setSelected(null); window.scrollTo(0, 0); };
+    window.addEventListener("hashchange", update);
+    return () => window.removeEventListener("hashchange", update);
+  }, []);
+
+  useEffect(() => {
+    setConferenceLoading(true);
+    setConferenceError(false);
+    fetch(`${import.meta.env.BASE_URL}data/conference.json`)
+      .then((response) => {
+        if (!response.ok) throw new Error("Conference data unavailable");
+        return response.json();
+      })
+      .then(setConference)
+      .catch(() => setConferenceError(true))
+      .finally(() => setConferenceLoading(false));
+  }, [conferenceAttempt]);
+
+  const taskDefinitions = useMemo(() => new Map((conference?.areas || []).flatMap((area) => area.tasks.map((task) => [task.slug, { ...task, catalogArea: area.name }]))), [conference]);
+
+  useEffect(() => {
+    const task = route.params.get("task");
+    setActiveTask(taskDefinitions.get(task)?.name || "All tasks");
+    setActiveArea("All areas");
+    setActiveStatus(route.params.get("status") || "All papers");
+    setSavedOnly(route.params.get("saved") === "true");
+    setQuery(route.params.get("q") || "");
+    setPage(1);
+    setMobileFilters(false);
+  }, [route, taskDefinitions]);
+
+  useEffect(() => {
+    if (isConference || papers.length) return;
+    setLoading(true);
+    setPaperError(false);
     fetch(`${import.meta.env.BASE_URL}data/accepted-papers.json`)
       .then((response) => {
         if (!response.ok) throw new Error(`Dataset request failed (${response.status})`);
@@ -57,9 +102,9 @@ function App() {
         ...paper,
         search_text: [paper.title, ...(paper.authors || []), paper.abstract, paper.research_topic, paper.openreview_area, ...(paper.tasks || []).map((task) => task.name), ...(paper.keywords || [])].join(" ").toLowerCase(),
       }))))
-      .catch((error) => console.error(error))
+      .catch(() => setPaperError(true))
       .finally(() => setLoading(false));
-  }, []);
+  }, [isConference, paperAttempt, papers.length]);
 
   const areasCount = useMemo(() => {
     const counts = Object.fromEntries(AREAS.map((area) => [area, 0]));
@@ -88,14 +133,21 @@ function App() {
     }
     if (activeArea !== "All areas") result = result.filter((paper) => paper.research_area === activeArea);
     if (activeTask !== "All tasks") result = result.filter((paper) => paper.tasks.some((task) => task.name === activeTask));
+    const routeTask = route.params.get("task");
+    if (routeTask) result = result.filter((paper) => paper.tasks.some((task) => task.slug === routeTask));
     if (activeStatus === "Task classified") result = result.filter((paper) => paper.tasks.length > 0);
     if (activeStatus === "Area only") result = result.filter((paper) => paper.tasks.length === 0);
+    if (activeStatus === "Needs review") result = result.filter((paper) => paper.classification_status === "review_required");
+    const decision = route.params.get("decision");
+    if (decision) result = result.filter((paper) => paper.decision === decision);
+    const catalogArea = route.params.get("catalogArea");
+    if (catalogArea) result = result.filter((paper) => paper.tasks.some((task) => taskDefinitions.get(task.slug)?.catalogArea === catalogArea));
     if (savedOnly) result = result.filter((paper) => saved.has(paper.id));
     if (sort === "submission") result = [...result].sort((a, b) => (a.number || 0) - (b.number || 0));
     if (sort === "title") result = [...result].sort((a, b) => a.title.localeCompare(b.title));
     if (sort === "tasks") result = [...result].sort((a, b) => b.tasks.length - a.tasks.length || a.title.localeCompare(b.title));
     return result;
-  }, [papers, deferredQuery, activeArea, activeTask, activeStatus, savedOnly, saved, sort]);
+  }, [papers, deferredQuery, activeArea, activeTask, activeStatus, savedOnly, saved, sort, route, taskDefinitions]);
 
   useEffect(() => setPage(1), [deferredQuery, activeArea, activeTask, activeStatus, savedOnly, sort]);
   useEffect(() => {
@@ -120,7 +172,7 @@ function App() {
     if (next.has(id)) next.delete(id);
     else next.add(id);
     setSaved(next);
-    localStorage.setItem("iclr27-saved", JSON.stringify([...next]));
+    try { localStorage.setItem("iclr27-saved", JSON.stringify([...next])); } catch { /* Saving remains available for this session. */ }
   }
 
   function resetFilters() {
@@ -129,51 +181,45 @@ function App() {
     setActiveTask("All tasks");
     setActiveStatus("All papers");
     setSavedOnly(false);
+    if (window.location.hash !== "#/papers") window.location.hash = "/papers";
   }
+
+  function updateListingFilter(key, value) {
+    const params = new URLSearchParams(route.params);
+    if (value) params.set(key, value);
+    else params.delete(key);
+    window.location.hash = `/papers${params.size ? `?${params.toString()}` : ""}`;
+  }
+
+  const taskTitle = taskDefinitions.get(route.params.get("task"))?.name;
+  const listingTitle = taskTitle || (route.params.get("catalogArea") ? `${route.params.get("catalogArea")} task papers` : route.params.get("decision") === "Conditional Accept" ? "Conditional accept" : route.params.get("decision") === "Accept" ? "Accepted papers" : route.params.get("status") || "All papers");
 
   return (
     <div className="app-shell">
       <header className="topbar">
-        <a className="brand" href="#top" aria-label="ICLR 2027 papers home">
+        <a className="brand" href="#/" aria-label="ICLR 2027 conference home">
           <span className="brand-mark">p.</span>
           <span className="brand-name">ICLR <span>paper index</span></span>
         </a>
         <nav className="top-links" aria-label="Main navigation">
-          <a className="top-link active" href="#papers">Papers</a>
-          <a className="top-link" href="#areas">Research areas</a>
-          <a className="top-link" href="#about">About this index</a>
+          <a className={`top-link ${isConference ? "active" : ""}`} href="#/">Conference</a>
+          <a className={`top-link ${!isConference ? "active" : ""}`} href="#/papers">All papers</a>
+          <a className="top-link" href="#/papers?saved=true">Saved papers</a>
         </nav>
         <a className="conference-link" href="https://iclr.cc/Conferences/2027" target="_blank" rel="noreferrer">
           ICLR 2027 <ArrowUpRight size={14} />
         </a>
-        <button className="mobile-menu" onClick={() => setMobileFilters(!mobileFilters)} aria-label="Toggle filters"><Menu size={19} /></button>
+        <a className="mobile-menu" href={isConference ? "#/papers" : "#/"} aria-label={isConference ? "Browse all papers" : "Back to conference"}><BookOpenText size={19} /></a>
       </header>
 
       <main id="top">
-        <section className="hero">
-          <div className="hero-grid" aria-hidden="true" />
-          <div className="hero-content">
-            <div className="eyebrow"><span className="live-dot" /> CONFERENCE PAPERS <span className="eyebrow-slash">/</span> 2027</div>
-            <h1>Ideas that move<br /><em>learning forward.</em></h1>
-            <p className="hero-copy">Explore the accepted research at ICLR 2027.<br className="desktop-break" /> Browse papers by topic, find related work, and follow the links to the source.</p>
-            <div className="hero-metrics">
-              <div><strong>{papers.length ? papers.length.toLocaleString() : "—"}</strong><span>accepted papers</span></div>
-              <span className="metric-rule" />
-              <div><strong>6</strong><span>research areas</span></div>
-              <span className="metric-rule" />
-              <div><strong>325</strong><span>PWC task categories</span></div>
-            </div>
-          </div>
-          <div className="hero-orbit orbit-one" aria-hidden="true"><span>ICLR</span></div>
-          <div className="hero-orbit orbit-two" aria-hidden="true"><i /><i /><i /></div>
-          <div className="hero-footnote">SAN FRANCISCO <span>·</span> APRIL 2027 <span>·</span> OPENREVIEW</div>
-        </section>
-
+        {isConference ? <ConferenceOverview conference={conference} loading={conferenceLoading} error={conferenceError} retry={() => setConferenceAttempt(conferenceAttempt + 1)} /> : <>
         <section className="index-section" id="papers">
+          <nav className="listing-breadcrumb" aria-label="Breadcrumb"><a href="#/">Conferences</a><span>/</span><a href="#/">ICLR 2027</a><span>/</span><strong>{listingTitle}</strong></nav>
           <div className="section-heading">
             <div>
-              <div className="section-kicker">THE INDEX</div>
-              <h2>Browse accepted papers</h2>
+              <div className="section-kicker">ICLR 2027 · CONFERENCE PAPERS</div>
+              <h2>{listingTitle}</h2>
             </div>
             <button className={`saved-toggle ${savedOnly ? "selected" : ""}`} onClick={() => setSavedOnly(!savedOnly)}>
               <Bookmark size={15} fill={savedOnly ? "currentColor" : "none"} /> Saved papers <span>{saved.size}</span>
@@ -182,7 +228,7 @@ function App() {
 
           <div className="search-wrap">
             <Search size={19} />
-            <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search papers, authors, tasks, abstracts…" aria-label="Search accepted papers" />
+            <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search titles, tasks, and abstracts…" aria-label="Search accepted papers" />
             {query && <button className="clear-search" onClick={() => setQuery("")} aria-label="Clear search"><X size={16} /></button>}
             <kbd>⌘ K</kbd>
           </div>
@@ -202,12 +248,12 @@ function App() {
               </div>
               <div className="filter-group">
                 <h3>Classification</h3>
-                {["All papers", "Task classified", "Area only"].map((status) => <button key={status} className={`filter-option ${activeStatus === status ? "chosen" : ""}`} onClick={() => setActiveStatus(status)}><span>{status}</span></button>)}
+                {["All papers", "Task classified", "Area only", "Needs review"].map((status) => <button key={status} className={`filter-option ${activeStatus === status ? "chosen" : ""}`} onClick={() => updateListingFilter("status", status === "All papers" ? "" : status)}><span>{status}</span></button>)}
               </div>
               <div className="filter-group task-filter">
                 <h3>Research task</h3>
                 <label className="select-label">
-                  <select value={activeTask} onChange={(event) => setActiveTask(event.target.value)} aria-label="Filter by research task">
+                  <select value={activeTask} onChange={(event) => updateListingFilter("task", [...taskDefinitions.values()].find((task) => task.name === event.target.value)?.slug || "")} aria-label="Filter by research task">
                     <option>All tasks</option>
                     {taskOptions.map(([task, count]) => <option key={task} value={task}>{task} ({count})</option>)}
                   </select><ChevronDown size={14} />
@@ -224,9 +270,10 @@ function App() {
               </div>
 
               <div className="paper-list">
+                {paperError && <div className="conference-error" role="alert"><strong>We couldn’t load the paper collection.</strong><p>The full collection may take a moment on slower connections.</p><button onClick={() => setPaperAttempt(paperAttempt + 1)}>Retry</button></div>}
                 {loading && <div className="loading-state"><div className="loader" /><span>Loading the ICLR 2027 index…</span></div>}
                 {!loading && visible.map((paper, index) => <PaperCard key={paper.id} paper={paper} index={start + index} saved={saved.has(paper.id)} onSave={toggleSaved} onOpen={setSelected} />)}
-                {!loading && visible.length === 0 && <div className="empty-state"><Search size={24} /><h3>No papers found</h3><p>Try another search or clear your filters.</p><button onClick={resetFilters}>Clear filters</button></div>}
+                {!loading && !paperError && visible.length === 0 && <div className="empty-state"><Search size={24} /><h3>No papers found</h3><p>Try another search or clear your filters.</p><button onClick={resetFilters}>Clear filters</button></div>}
               </div>
 
               {!loading && filtered.length > 0 && <div className="pagination">
@@ -236,6 +283,7 @@ function App() {
             </div>
           </div>
         </section>
+        </>}
 
         <section className="about-strip" id="about">
           <div className="about-icon"><BookOpenText size={19} /></div>
@@ -245,7 +293,7 @@ function App() {
       </main>
 
       <footer className="footer">
-        <a className="brand footer-brand" href="#top"><span className="brand-mark">p.</span><span className="brand-name">ICLR <span>paper index</span></span></a>
+        <a className="brand footer-brand" href="#/"><span className="brand-mark">p.</span><span className="brand-name">ICLR <span>paper index</span></span></a>
         <span>ICLR 2027 <i>·</i> Independent paper browser</span>
         <a href="https://github.com/23whguo/iclr-2027-accepted-papers" target="_blank" rel="noreferrer"><Github size={15} /> Source on GitHub <ExternalLink size={12} /></a>
       </footer>
@@ -255,19 +303,31 @@ function App() {
   );
 }
 
+function readRoute() {
+  const [path, query = ""] = window.location.hash.slice(1).split("?");
+  return { path: path || "/", params: new URLSearchParams(query) };
+}
+
+function loadSaved() {
+  try {
+    const value = JSON.parse(localStorage.getItem("iclr27-saved") || "[]");
+    return new Set(Array.isArray(value) ? value : []);
+  } catch { return new Set(); }
+}
+
 function PaperCard({ paper, index, saved, onSave, onOpen }) {
   const areaColor = AREA_COLORS[paper.research_area] || AREA_COLORS.General;
   return (
     <article className="paper-card" onClick={() => onOpen(paper)}>
       <div className="paper-index">{String(index).padStart(4, "0")}</div>
       <div className="paper-main">
-        <div className="paper-meta"><span className="area-tag" style={{ "--area": areaColor }}>{paper.research_area || "Research"}</span><span className="meta-dot">·</span><span>ICLR 2027</span><span className="meta-dot">·</span><span className={`classification-badge ${paper.tasks.length ? "has-task" : "area-only"}`}>{paper.tasks.length ? <><Check size={11} /> task tagged</> : "area only"}</span></div>
+        <div className="paper-meta"><span className="area-tag" style={{ "--area": areaColor }}>{paper.research_area || "Research"}</span><span className="meta-dot">·</span><span>ICLR 2027</span><span className="meta-dot">·</span><span className={`classification-badge ${paper.classification_status === "review_required" ? "review-badge" : paper.tasks.length ? "has-task" : "area-only"}`}>{paper.classification_status === "review_required" ? "label to review" : paper.tasks.length ? <><Check size={11} /> task tagged</> : "area only"}</span></div>
         <button className="paper-title" onClick={(event) => { event.stopPropagation(); onOpen(paper); }}>{paper.title}</button>
         {paper.authors?.length > 0 && <div className="author-line">{paper.authors.slice(0, 5).join(", ")}{paper.authors.length > 5 ? `, +${paper.authors.length - 5} more` : ""}</div>}
         <p className="abstract-preview">{paper.abstract}</p>
         <div className="paper-bottom">
           <div className="task-chips">{paper.tasks.slice(0, 3).map((task) => <span className="task-chip" key={task.slug}>{task.name}</span>)}{paper.tasks.length > 3 && <span className="task-chip more-chip">+{paper.tasks.length - 3}</span>}{paper.tasks.length === 0 && <span className="topic-chip">{paper.research_topic}</span>}</div>
-          <a className="source-link" href={paper.forum_url} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()}>OpenReview <ArrowUpRight size={12} /></a>
+          <div className="paper-links"><a className="source-link" href={paper.pdf_url} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()} aria-label={`Read PDF for ${paper.title}`}>PDF <FileText size={12} /></a><a className="source-link" href={paper.forum_url} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()}>OpenReview <ArrowUpRight size={12} /></a></div>
         </div>
       </div>
       <button className={`save-paper ${saved ? "is-saved" : ""}`} onClick={(event) => onSave(paper.id, event)} aria-label={saved ? "Remove from saved papers" : "Save paper"}><Bookmark size={17} fill={saved ? "currentColor" : "none"} /></button>
@@ -297,7 +357,7 @@ function initKeyboard() {
   window.addEventListener("keydown", (event) => {
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
       event.preventDefault();
-      document.querySelector(".search-wrap input")?.focus();
+      document.querySelector(".search-wrap input, .topic-search input")?.focus();
     }
   });
 }
